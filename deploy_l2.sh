@@ -60,6 +60,13 @@ if ! docker info >/dev/null 2>&1; then
   echo "ОШИБКА: Демон Docker не запущен или не хватает прав (запустите скрипт через sudo)."
   exit 1
 fi
+
+EXISTING=$(docker ps -a --format '{{.Names}} ({{.Status}})' | grep -iE 'l2|mobius' || true)
+if [[ -n "$EXISTING" ]]; then
+  echo "  [!!] Обнаружены существующие контейнеры L2:"
+  echo "$EXISTING" | sed 's/^/       /'
+  echo "       Для одновременного запуска нескольких серверов используйте привязку к разным IP."
+fi
 echo ""
 
 # ==============================================================================
@@ -179,6 +186,13 @@ LOCAL_IP="${LOCAL_IP:-192.168.1.100}"
 
 read -rp "Внешний IP (Enter = использовать локальный $LOCAL_IP): " EXT_IP
 EXT_IP="${EXT_IP:-$LOCAL_IP}"
+
+read -rp "Привязать порты строго к IP ${LOCAL_IP}? (Нужно, если будет несколько серверов одновременно) [y/N]: " BIND_TO_IP
+if [[ "$BIND_TO_IP" =~ ^[Yy]$ ]]; then
+  BIND_PREFIX="${LOCAL_IP}:"
+else
+  BIND_PREFIX=""
+fi
 
 is_port_busy() {
   local port="$1"
@@ -357,7 +371,7 @@ services:
       l2-db:
         condition: service_healthy
     ports:
-      - "${LOGIN_PORT}:2106"
+      - "${BIND_PREFIX}${LOGIN_PORT}:2106"
     volumes:
       - ./server:/server
     command: java -Dfile.encoding=UTF-8 -Xmx256m -jar ../libs/LoginServer.jar
@@ -377,7 +391,7 @@ services:
       l2-login:
         condition: service_started
     ports:
-      - "${GAME_PORT}:${GAME_PORT}"
+      - "${BIND_PREFIX}${GAME_PORT}:${GAME_PORT}"
     volumes:
       - ./server:/server
     command: java -Dfile.encoding=UTF-8 -Xmx4G -jar ../libs/GameServer.jar
@@ -440,7 +454,7 @@ fi
 
 echo -e "\n=========================================="
 echo "Готово! Сервер развернут в: $PROJECT_DIR"
-echo "Порты: Login=$LOGIN_PORT | Game=$GAME_PORT"
+echo "Порты: Login=${BIND_PREFIX}${LOGIN_PORT} | Game=${BIND_PREFIX}${GAME_PORT}"
 echo "Логи можно смотреть командами:"
 echo "  cd $PROJECT_DIR"
 echo "  docker compose logs -f l2-login"
