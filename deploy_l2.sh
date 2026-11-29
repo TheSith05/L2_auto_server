@@ -22,12 +22,17 @@ check_and_install_apt() {
     echo "  [OK] $cmd установлен"
   else
     echo "  [!!] $cmd не найден"
-    read -rp "       Установить $pkg автоматически (Ubuntu/Debian)? [y/N]: " ANS
-    if [[ "$ANS" =~ ^[Yy]$ ]]; then
-      apt-get update -qq && apt-get install -y -qq "$pkg"
-      echo "  [OK] $pkg установлен"
+    if command -v apt-get >/dev/null 2>&1; then
+      read -rp "       Установить $pkg автоматически (Ubuntu/Debian)? [y/N]: " ANS
+      if [[ "$ANS" =~ ^[Yy]$ ]]; then
+        apt-get update -qq && apt-get install -y -qq "$pkg"
+        echo "  [OK] $pkg установлен"
+      else
+        echo "ОШИБКА: Без $cmd продолжение невозможно."
+        exit 1
+      fi
     else
-      echo "ОШИБКА: Без $cmd продолжение невозможно."
+      echo "ОШИБКА: Пакетный менеджер apt-get не найден. Установите '$pkg' вручную и запустите скрипт снова."
       exit 1
     fi
   fi
@@ -175,7 +180,6 @@ LOCAL_IP="${LOCAL_IP:-192.168.1.100}"
 read -rp "Внешний IP (Enter = использовать локальный $LOCAL_IP): " EXT_IP
 EXT_IP="${EXT_IP:-$LOCAL_IP}"
 
-# Функция проверки занятости порта
 is_port_busy() {
   local port="$1"
   if command -v ss >/dev/null 2>&1; then
@@ -247,7 +251,7 @@ docker run --rm \
 # 5. РАСПАКОВКА АРХИВА В ПАПКУ SERVER
 # ==============================================================================
 echo -e "\n>>> [3/6] Распаковка собранного сервера в $SERVER_DIR..."
-ZIP_FILE=$(find "$BUILD_DIR" "${SOURCE_DIR}/${REPO_DIR}" -maxdepth 2 -type f -name "*.zip" | head -n 1 || true)
+ZIP_FILE=$(find "$BUILD_DIR" "${SOURCE_DIR}/${REPO_DIR}" -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
 
 if [[ -z "$ZIP_FILE" ]]; then
   echo "ОШИБКА: ZIP-архив после компиляции не найден!"
@@ -329,6 +333,11 @@ services:
     volumes:
       - ./mysql_data:/var/lib/mysql
       - ./server/db_installer:/sql
+    healthcheck:
+      test: ["CMD", "mariadb-admin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASS}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     networks:
       l2-net:
         aliases:
@@ -340,7 +349,8 @@ services:
     restart: unless-stopped
     working_dir: /server/login
     depends_on:
-      - l2-db
+      l2-db:
+        condition: service_healthy
     ports:
       - "${LOGIN_PORT}:2106"
     volumes:
@@ -357,8 +367,10 @@ services:
     restart: unless-stopped
     working_dir: /server/game
     depends_on:
-      - l2-db
-      - l2-login
+      l2-db:
+        condition: service_healthy
+      l2-login:
+        condition: service_started
     ports:
       - "${GAME_PORT}:${GAME_PORT}"
     volumes:
@@ -389,13 +401,18 @@ until docker compose exec -T l2-db mariadb-admin ping -h localhost -u root -p"${
 done
 echo " Готово!"
 
-echo "Импорт SQL-файлов (login и game)..."
-docker compose exec -T l2-db sh -c "
-  for f in /sql/sql/login/*.sql /sql/sql/game/*.sql; do
-    [ -e \"\$f\" ] || continue
-    mariadb -u root -p${DB_PASS} ${DB_NAME} < \"\$f\"
-  done
-"
+TABLE_COUNT=$(docker compose exec -T l2-db mariadb -u root -p"${DB_PASS}" -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}';" | tr -d '[:space:]')
+if [[ "${TABLE_COUNT:-0}" -eq 0 ]]; then
+  echo "Импорт SQL-файлов (login и game)..."
+  docker compose exec -T l2-db sh -c "
+    for f in /sql/sql/login/*.sql /sql/sql/game/*.sql; do
+      [ -e \"\$f\" ] || continue
+      mariadb -u root -p${DB_PASS} ${DB_NAME} < \"\$f\"
+    done
+  "
+else
+  echo "База уже содержит таблицы ($TABLE_COUNT шт.), импорт SQL пропущен."
+fi
 
 echo "Запуск LoginServer и GameServer..."
 docker compose up -d l2-login l2-game
