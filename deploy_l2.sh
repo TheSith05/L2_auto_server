@@ -289,6 +289,7 @@ LOGIN_SERVER_INI=$(find_cfg "$LOGIN_CFG" "loginserver.ini")
 LOGIN_DB_INI=$(find_cfg "$LOGIN_CFG" "database.ini")
 
 JDBC_URL="jdbc:mysql://l2-db:3306/${DB_NAME}?useUnicode=true&characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true"
+JDBC_URL_ESC="${JDBC_URL//&/\\&}"
 
 if [[ -n "$GAME_SERVER_INI" ]]; then
   sed -i 's|^LoginHost\s*=.*|LoginHost = l2-login|' "$GAME_SERVER_INI"
@@ -301,7 +302,7 @@ fi
 
 for DB_INI in "$GAME_DB_INI" "$LOGIN_DB_INI"; do
   if [[ -n "$DB_INI" ]]; then
-    sed -i "s|^URL\s*=.*|URL = ${JDBC_URL}|" "$DB_INI"
+    sed -i "s|^URL\s*=.*|URL = ${JDBC_URL_ESC}|" "$DB_INI"
     sed -i "s|^Password\s*=.*|Password = ${DB_PASS}|" "$DB_INI"
   fi
 done
