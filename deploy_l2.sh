@@ -1,43 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ==============================================================================
-# 0. ПРОВЕРКА ЗАВИСИМОСТЕЙ
-# ==============================================================================
-MISSING=()
-
-for cmd in git unzip docker; do
-  if ! command -v "$cmd" >/dev/null 2>&1; then
-    MISSING+=("$cmd")
-  fi
-done
-
-if command -v docker >/dev/null 2>&1; then
-  if ! docker compose version >/dev/null 2>&1; then
-    MISSING+=("docker-compose-plugin")
-  elif ! docker info >/dev/null 2>&1; then
-    echo "ОШИБКА: Docker установлен, но не запущен (или нет прав — запустите с sudo)."
-    exit 1
-  fi
-fi
-
-if [[ ${#MISSING[@]} -gt 0 ]]; then
-  echo "ОШИБКА: Не найдены обязательные компоненты: ${MISSING[*]}"
-  echo "Для Ubuntu/Debian установите их командой:"
-  echo "  sudo apt update && sudo apt install -y ${MISSING[*]}"
-  exit 1
-fi
-
-# ==============================================================================
-# 1. НАСТРОЙКА СПИСКА ХРОНИК (сюда добавляйте свои папки из L2J_Mobius)
-# ==============================================================================
-REPOS=(
-  "L2J_Mobius_Essence_07.3_SevenSigns"
-  "L2J_Mobius_CT_2.6_HighFive"
-  "L2J_Mobius_C6_Interlude"
-  "L2J_Mobius_Classic_3.0_TheKamael"
-)
-
 GIT_URL="https://gitlab.com/MobiusDevelopment/L2J_Mobius.git"
 JAVA_IMAGE="eclipse-temurin:27-jdk"
 DB_PASS="root"
@@ -47,9 +10,124 @@ echo "=========================================="
 echo "   L2J Mobius Docker Auto-Deploy Script   "
 echo "=========================================="
 
-# Выбор репозитория
-echo "Выберите сборку для скачивания:"
-select REPO_DIR in "${REPOS[@]}"; do
+# ==============================================================================
+# 0. ПРОВЕРКА И УСТАНОВКА ЗАВИСИМОСТЕЙ
+# ==============================================================================
+echo ">>> Проверка необходимых компонентов..."
+
+check_and_install_apt() {
+  local cmd="$1"
+  local pkg="${2:-$1}"
+  if command -v "$cmd" >/dev/null 2>&1; then
+    echo "  [OK] $cmd установлен"
+  else
+    echo "  [!!] $cmd не найден"
+    read -rp "       Установить $pkg автоматически (Ubuntu/Debian)? [y/N]: " ANS
+    if [[ "$ANS" =~ ^[Yy]$ ]]; then
+      apt-get update -qq && apt-get install -y -qq "$pkg"
+      echo "  [OK] $pkg установлен"
+    else
+      echo "ОШИБКА: Без $cmd продолжение невозможно."
+      exit 1
+    fi
+  fi
+}
+
+check_and_install_apt git
+check_and_install_apt unzip
+
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  echo "  [OK] docker и docker compose установлены"
+else
+  echo "  [!!] docker или docker compose не найдены"
+  read -rp "       Установить Docker через официальный скрипт (get.docker.com)? [y/N]: " ANS
+  if [[ "$ANS" =~ ^[Yy]$ ]]; then
+    curl -fsSL https://get.docker.com | sh
+    systemctl enable --now docker
+    echo "  [OK] Docker установлен и запущен"
+  else
+    echo "ОШИБКА: Установите Docker вручную и запустите скрипт снова."
+    exit 1
+  fi
+fi
+
+if ! docker info >/dev/null 2>&1; then
+  echo "ОШИБКА: Демон Docker не запущен или не хватает прав (запустите скрипт через sudo)."
+  exit 1
+fi
+echo ""
+
+# ==============================================================================
+# 1. ВЫБОР ВЕТКИ И ХРОНИК (ВСЕ 37 ВЕРСИЙ ИЗ L2J_MOBIUS)
+# ==============================================================================
+REPOS_MAIN=(
+  "L2J_Mobius_01.0_Ertheia"
+  "L2J_Mobius_02.5_Underground"
+  "L2J_Mobius_03.0_Helios"
+  "L2J_Mobius_04.0_GrandCrusade"
+  "L2J_Mobius_05.0_Salvation"
+  "L2J_Mobius_06.0_Fafurion"
+  "L2J_Mobius_07.0_PreludeOfWar"
+  "L2J_Mobius_08.2_Homunculus"
+  "L2J_Mobius_09.2_ReturnOfTheQueenAnt"
+  "L2J_Mobius_10.3_MasterClass"
+  "L2J_Mobius_11.3_Shinemaker"
+  "L2J_Mobius_12.3_Superion"
+  "L2J_Mobius_13.1_OrcVillage"
+  "L2J_Mobius_13.2_WolfWaker"
+  "L2J_Mobius_14.1_SamuraiCrow"
+)
+
+REPOS_LEGACY=(
+  "L2J_Mobius_C1_HarbingersOfWar"
+  "L2J_Mobius_C4_ScionsOfDestiny"
+  "L2J_Mobius_CT_0_Interlude"
+  "L2J_Mobius_CT_2.4_Epilogue"
+  "L2J_Mobius_CT_2.6_HighFive"
+)
+
+REPOS_CLASSIC=(
+  "L2J_Mobius_Classic_1.0"
+  "L2J_Mobius_Classic_1.5_AgeOfSplendor"
+  "L2J_Mobius_Classic_2.0_Saviors"
+  "L2J_Mobius_Classic_2.5_Zaken"
+  "L2J_Mobius_Classic_2.7_Antharas"
+  "L2J_Mobius_Classic_2.9_SecretOfEmpire"
+  "L2J_Mobius_Classic_2.9.5_Saviors"
+  "L2J_Mobius_Classic_3.0_TheKamael"
+  "L2J_Mobius_Classic_3.5_TalesUntold"
+)
+
+REPOS_ESSENCE=(
+  "L2J_Mobius_Essence_04.2_DwellingOfSpirits"
+  "L2J_Mobius_Essence_05.2_FrostLord"
+  "L2J_Mobius_Essence_06.3_Crusader"
+  "L2J_Mobius_Essence_07.3_SevenSigns"
+  "L2J_Mobius_Essence_08.3_Guardians"
+  "L2J_Mobius_Essence_09.1_Warg"
+  "L2J_Mobius_Essence_09.2_RoseVain"
+  "L2J_Mobius_Essence_10.1_SamuraiCrow"
+)
+
+echo "Выберите категорию хроник:"
+PS3="Введите номер категории: "
+select CATEGORY in \
+  "Main (Ertheia -> SamuraiCrow)" \
+  "Legacy (C1 -> HighFive)" \
+  "Classic (1.0 -> TalesUntold)" \
+  "Essence (DwellingOfSpirits -> SamuraiCrow)"; do
+  case "$REPLY" in
+    1) SELECTED_LIST=("${REPOS_MAIN[@]}"); break ;;
+    2) SELECTED_LIST=("${REPOS_LEGACY[@]}"); break ;;
+    3) SELECTED_LIST=("${REPOS_CLASSIC[@]}"); break ;;
+    4) SELECTED_LIST=("${REPOS_ESSENCE[@]}"); break ;;
+    *) echo "Неверный выбор, введите число от 1 до 4." ;;
+  esac
+done
+
+echo -e "\nВыберите версию сборки:"
+PS3="Введите номер версии: "
+select REPO_DIR in "${SELECTED_LIST[@]}"; do
   if [[ -n "${REPO_DIR:-}" ]]; then
     echo "Выбрано: $REPO_DIR"
     break
@@ -57,11 +135,33 @@ select REPO_DIR in "${REPOS[@]}"; do
     echo "Неверный выбор, введите номер из списка."
   fi
 done
+echo ""
 
-# Ввод параметров
-read -rp "Базовый путь на сервере [/mnt/nvme/AppData]: " BASE_PATH
-BASE_PATH="${BASE_PATH:-/mnt/nvme/AppData}"
-BASE_PATH="${BASE_PATH%/}" # убираем лишний слэш в конце
+# ==============================================================================
+# 2. ВВОД ПАРАМЕТРОВ, ВАЛИДАЦИЯ ПУТИ И ПРОВЕРКА ПОРТОВ
+# ==============================================================================
+while true; do
+  read -rp "Базовый путь на сервере [/mnt/nvme/AppData]: " BASE_PATH
+  BASE_PATH="${BASE_PATH:-/mnt/nvme/AppData}"
+  BASE_PATH="${BASE_PATH//\\//}"
+  BASE_PATH=$(echo "$BASE_PATH" | sed 's|//*|/|g; s|/$||')
+
+  if [[ "$BASE_PATH" != /* || "$BASE_PATH" == "/" ]]; then
+    echo "ОШИБКА: Укажите полный путь от корня, начинающийся с '/' (например: /mnt/nvme/AppData)."
+    continue
+  fi
+
+  if [[ ! -d "$BASE_PATH" ]]; then
+    echo "ВНИМАНИЕ: Папка '$BASE_PATH' не существует."
+    read -rp "Создать её? (убедитесь, что диск примонтирован, иначе создастся на системном) [y/N]: " CREATE_DIR
+    [[ "$CREATE_DIR" =~ ^[Yy]$ ]] || continue
+    mkdir -p "$BASE_PATH"
+  fi
+
+  DISK_INFO=$(df -h "$BASE_PATH" | awk 'NR==2 {print "Диск: "$1" | Свободно: "$4" | Точка монтирования: "$6}')
+  echo "  -> $DISK_INFO"
+  break
+done
 
 read -rp "Название папки проекта [l2_essence]: " FOLDER_NAME
 FOLDER_NAME="${FOLDER_NAME:-l2_essence}"
@@ -75,6 +175,46 @@ LOCAL_IP="${LOCAL_IP:-192.168.1.100}"
 read -rp "Внешний IP (Enter = использовать локальный $LOCAL_IP): " EXT_IP
 EXT_IP="${EXT_IP:-$LOCAL_IP}"
 
+# Функция проверки занятости порта
+is_port_busy() {
+  local port="$1"
+  if command -v ss >/dev/null 2>&1; then
+    ss -tuln | grep -qE "[:.]${port}[[:space:]]"
+  else
+    docker ps --format '{{.Ports}}' | grep -qE ":${port}->"
+  fi
+}
+
+ask_port() {
+  local prompt="$1"
+  local default_port="$2"
+  local chosen_port
+  while true; do
+    read -rp "${prompt} [${default_port}]: " chosen_port
+    chosen_port="${chosen_port:-$default_port}"
+
+    if ! [[ "$chosen_port" =~ ^[0-9]+$ ]] || (( chosen_port < 1 || chosen_port > 65535 )); then
+      echo "ОШИБКА: Порт должен быть числом от 1 до 65535."
+      continue
+    fi
+
+    if is_port_busy "$chosen_port"; then
+      echo "ВНИМАНИЕ: Порт $chosen_port уже занят другим процессом или контейнером!"
+      read -rp "Выбрать другой порт? (Y - ввести другой / n - оставить $chosen_port) [Y/n]: " CHANGE_PORT
+      if [[ "$CHANGE_PORT" =~ ^[Nn]$ ]]; then
+        echo "$chosen_port"
+        return
+      fi
+    else
+      echo "$chosen_port"
+      return
+    fi
+  done
+}
+
+LOGIN_PORT=$(ask_port "Порт LoginServer" "2106")
+GAME_PORT=$(ask_port "Порт GameServer" "7777")
+
 PROJECT_DIR="${BASE_PATH}/${FOLDER_NAME}"
 SOURCE_DIR="${PROJECT_DIR}/source"
 BUILD_DIR="${PROJECT_DIR}/build"
@@ -83,7 +223,7 @@ SERVER_DIR="${PROJECT_DIR}/server"
 mkdir -p "$SOURCE_DIR" "$BUILD_DIR" "$SERVER_DIR"
 
 # ==============================================================================
-# 2. СКАЧИВАНИЕ ИСХОДНИКОВ (Bash ждет завершения каждой команды автоматически)
+# 3. СКАЧИВАНИЕ ИСХОДНИКОВ
 # ==============================================================================
 echo -e "\n>>> [1/6] Скачивание $REPO_DIR из GitLab..."
 cd "$SOURCE_DIR"
@@ -93,7 +233,7 @@ fi
 git sparse-checkout set "$REPO_DIR"
 
 # ==============================================================================
-# 3. КОМПИЛЯЦИЯ В КОНТЕЙНЕРЕ
+# 4. КОМПИЛЯЦИЯ В КОНТЕЙНЕРЕ
 # ==============================================================================
 echo -e "\n>>> [2/6] Компиляция через Ant в контейнере ($JAVA_IMAGE)..."
 docker run --rm \
@@ -104,10 +244,9 @@ docker run --rm \
   sh -c "apt-get update && apt-get install -y ant && ant -f build.xml"
 
 # ==============================================================================
-# 4. РАСПАКОВКА АРХИВА В ПАПКУ SERVER
+# 5. РАСПАКОВКА АРХИВА В ПАПКУ SERVER
 # ==============================================================================
 echo -e "\n>>> [3/6] Распаковка собранного сервера в $SERVER_DIR..."
-# Ищем zip сначала в /build, а если ant положил его внутрь source — берем оттуда
 ZIP_FILE=$(find "$BUILD_DIR" "${SOURCE_DIR}/${REPO_DIR}" -maxdepth 2 -type f -name "*.zip" | head -n 1 || true)
 
 if [[ -z "$ZIP_FILE" ]]; then
@@ -118,18 +257,16 @@ fi
 echo "Найден архив: $ZIP_FILE"
 unzip -qo "$ZIP_FILE" -d "$SERVER_DIR"
 
-# Если внутри архива была корневая папка (например, build/), можно поднять файлы на уровень выше:
 if [[ ! -d "${SERVER_DIR}/game" && -d "${SERVER_DIR}/build/game" ]]; then
   mv "${SERVER_DIR}/build/"* "$SERVER_DIR/"
   rmdir "${SERVER_DIR}/build"
 fi
 
 # ==============================================================================
-# 5. НАСТРОЙКА КОНФИГОВ (INI + ipconfig.xml)
+# 6. НАСТРОЙКА КОНФИГОВ (INI + ipconfig.xml)
 # ==============================================================================
 echo -e "\n>>> [4/6] Настройка конфигов..."
 
-# Хелпер для поиска файла без учета регистра (в Linux Server.ini != server.ini)
 find_cfg() {
   find "$1" -maxdepth 1 -iname "$2" | head -n 1
 }
@@ -145,17 +282,15 @@ LOGIN_DB_INI=$(find_cfg "$LOGIN_CFG" "database.ini")
 
 JDBC_URL="jdbc:mysql://l2-db:3306/${DB_NAME}?useUnicode=true&characterEncoding=utf-8&useSSL=false&allowPublicKeyRetrieval=true"
 
-# 1) Game Server.ini: LoginHost
 if [[ -n "$GAME_SERVER_INI" ]]; then
   sed -i 's|^LoginHost\s*=.*|LoginHost = l2-login|' "$GAME_SERVER_INI"
+  sed -i "s|^GameserverPort\s*=.*|GameserverPort = ${GAME_PORT}|" "$GAME_SERVER_INI"
 fi
 
-# 2) Login Server.ini: LoginHostname
 if [[ -n "$LOGIN_SERVER_INI" ]]; then
   sed -i 's|^LoginHostname\s*=.*|LoginHostname = 0.0.0.0|' "$LOGIN_SERVER_INI"
 fi
 
-# 3) Database.ini (Game и Login)
 for DB_INI in "$GAME_DB_INI" "$LOGIN_DB_INI"; do
   if [[ -n "$DB_INI" ]]; then
     sed -i "s|^URL\s*=.*|URL = ${JDBC_URL}|" "$DB_INI"
@@ -163,8 +298,7 @@ for DB_INI in "$GAME_DB_INI" "$LOGIN_DB_INI"; do
   fi
 done
 
-# 4) ipconfig.xml
-cat <<EOF > "${GAME_CFG}/ipconfig.xml"
+cat > "${GAME_CFG}/ipconfig.xml" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <gameserver address="${EXT_IP}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../data/xsd/ipconfig.xsd">
     <!-- Локальный адрес внутри контейнера -->
@@ -177,11 +311,11 @@ cat <<EOF > "${GAME_CFG}/ipconfig.xml"
 EOF
 
 # ==============================================================================
-# 6. ГЕНЕРАЦИЯ DOCKER-COMPOSE.YAML
+# 7. ГЕНЕРАЦИЯ DOCKER-COMPOSE.YAML
 # ==============================================================================
 echo -e "\n>>> [5/6] Создание docker-compose.yaml..."
 
-cat <<EOF > "${PROJECT_DIR}/docker-compose.yaml"
+cat > "${PROJECT_DIR}/docker-compose.yaml" <<EOF
 name: ${DOCKER_NET}
 
 services:
@@ -208,7 +342,7 @@ services:
     depends_on:
       - l2-db
     ports:
-      - "2106:2106"
+      - "${LOGIN_PORT}:2106"
     volumes:
       - ./server:/server
     command: java -Dfile.encoding=UTF-8 -Xmx256m -jar ../libs/LoginServer.jar
@@ -226,7 +360,7 @@ services:
       - l2-db
       - l2-login
     ports:
-      - "7777:7777"
+      - "${GAME_PORT}:${GAME_PORT}"
     volumes:
       - ./server:/server
     command: java -Dfile.encoding=UTF-8 -Xmx4G -jar ../libs/GameServer.jar
@@ -242,7 +376,7 @@ networks:
 EOF
 
 # ==============================================================================
-# 7. ЗАПУСК БД, ОЖИДАНИЕ, ИМПОРТ SQL И ЗАПУСК СЕРВЕРА
+# 8. ЗАПУСК БД, ОЖИДАНИЕ, ИМПОРТ SQL И ЗАПУСК СЕРВЕРА
 # ==============================================================================
 echo -e "\n>>> [6/6] Запуск MariaDB и импорт таблиц..."
 cd "$PROJECT_DIR"
@@ -267,7 +401,7 @@ echo "Запуск LoginServer и GameServer..."
 docker compose up -d l2-login l2-game
 
 # ==============================================================================
-# 8. ОЧИСТКА ВРЕМЕННЫХ ПАПОК
+# 9. ОЧИСТКА ВРЕМЕННЫХ ПАПОК
 # ==============================================================================
 echo ""
 read -rp "Удалить папку build ($BUILD_DIR)? [y/N]: " DEL_BUILD
@@ -283,7 +417,9 @@ if [[ "$DEL_SOURCE" =~ ^[Yy]$ ]]; then
 fi
 
 echo -e "\n=========================================="
-echo "Готово! Логи можно смотреть командами:"
+echo "Готово! Сервер развернут в: $PROJECT_DIR"
+echo "Порты: Login=$LOGIN_PORT | Game=$GAME_PORT"
+echo "Логи можно смотреть командами:"
 echo "  cd $PROJECT_DIR"
 echo "  docker compose logs -f l2-login"
 echo "  docker compose logs -f l2-game"
