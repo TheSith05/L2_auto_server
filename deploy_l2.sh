@@ -190,25 +190,28 @@ is_port_busy() {
 }
 
 ask_port() {
-  local prompt="$1"
+  local name="$1"
   local default_port="$2"
   local chosen_port
+
+  if is_port_busy "$default_port"; then
+    echo "  [!!] Порт ${name} (${default_port}) уже ЗАНЯТ!" >&2
+  else
+    echo "  [OK] Порт ${name} (${default_port}) свободен." >&2
+  fi
+
   while true; do
-    read -rp "${prompt} [${default_port}]: " chosen_port
+    read -rp "       Оставить ${default_port} (Enter) или ввести другой: " chosen_port
     chosen_port="${chosen_port:-$default_port}"
 
     if ! [[ "$chosen_port" =~ ^[0-9]+$ ]] || (( chosen_port < 1 || chosen_port > 65535 )); then
-      echo "ОШИБКА: Порт должен быть числом от 1 до 65535."
+      echo "       ОШИБКА: Порт должен быть числом от 1 до 65535." >&2
       continue
     fi
 
     if is_port_busy "$chosen_port"; then
-      echo "ВНИМАНИЕ: Порт $chosen_port уже занят другим процессом или контейнером!"
-      read -rp "Выбрать другой порт? (Y - ввести другой / n - оставить $chosen_port) [Y/n]: " CHANGE_PORT
-      if [[ "$CHANGE_PORT" =~ ^[Nn]$ ]]; then
-        echo "$chosen_port"
-        return
-      fi
+      read -rp "       Порт ${chosen_port} занят. Всё равно использовать? [y/N]: " FORCE_PORT
+      [[ "$FORCE_PORT" =~ ^[Yy]$ ]] && { echo "$chosen_port"; return; }
     else
       echo "$chosen_port"
       return
@@ -216,8 +219,9 @@ ask_port() {
   done
 }
 
-LOGIN_PORT=$(ask_port "Порт LoginServer" "2106")
-GAME_PORT=$(ask_port "Порт GameServer" "7777")
+echo ""
+LOGIN_PORT=$(ask_port "LoginServer" "2106")
+GAME_PORT=$(ask_port "GameServer" "7777")
 
 PROJECT_DIR="${BASE_PATH}/${FOLDER_NAME}"
 SOURCE_DIR="${PROJECT_DIR}/source"
@@ -245,7 +249,7 @@ docker run --rm \
   -v "${BUILD_DIR}:/build" \
   -w /workspace \
   "$JAVA_IMAGE" \
-  sh -c "apt-get update && apt-get install -y ant && ant -f build.xml"
+  sh -c "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ant >/dev/null && ant -f build.xml"
 
 # ==============================================================================
 # 5. РАСПАКОВКА АРХИВА В ПАПКУ SERVER
@@ -334,7 +338,7 @@ services:
       - ./mysql_data:/var/lib/mysql
       - ./server/db_installer:/sql
     healthcheck:
-      test: ["CMD", "mariadb-admin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASS}"]
+      test: ["CMD", "mariadb-admin", "ping", "-h", "127.0.0.1", "-u", "root", "-p${DB_PASS}"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -395,19 +399,19 @@ cd "$PROJECT_DIR"
 docker compose up -d l2-db
 
 echo -n "Ожидание готовности MariaDB"
-until docker compose exec -T l2-db mariadb-admin ping -h localhost -u root -p"${DB_PASS}" --silent >/dev/null 2>&1; do
+until docker compose exec -T l2-db mariadb -h 127.0.0.1 -u root -p"${DB_PASS}" -e "USE ${DB_NAME}; SELECT 1;" >/dev/null 2>&1; do
   echo -n "."
   sleep 2
 done
 echo " Готово!"
 
-TABLE_COUNT=$(docker compose exec -T l2-db mariadb -u root -p"${DB_PASS}" -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}';" | tr -d '[:space:]')
+TABLE_COUNT=$(docker compose exec -T l2-db mariadb -h 127.0.0.1 -u root -p"${DB_PASS}" -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}';" | tr -d '[:space:]')
 if [[ "${TABLE_COUNT:-0}" -eq 0 ]]; then
   echo "Импорт SQL-файлов (login и game)..."
   docker compose exec -T l2-db sh -c "
     for f in /sql/sql/login/*.sql /sql/sql/game/*.sql; do
       [ -e \"\$f\" ] || continue
-      mariadb -u root -p${DB_PASS} ${DB_NAME} < \"\$f\"
+      mariadb -h 127.0.0.1 -u root -p${DB_PASS} ${DB_NAME} < \"\$f\"
     done
   "
 else
