@@ -6,33 +6,84 @@ JAVA_IMAGE="eclipse-temurin:27-jdk"
 DB_PASS="root"
 DB_NAME="l2jmobius"
 
-echo "=========================================="
-echo "   L2J Mobius Docker Auto-Deploy Script   "
-echo "=========================================="
+# Цвета для консоли
+C_GREEN='\033[1;32m'
+C_BLUE='\033[94m'
+C_YELLOW='\033[1;33m'
+C_RED='\033[1;31m'
+C_RESET='\033[0m'
+
+# Хелпер для цветного ввода (вопрос зелёный, ответ синий)
+ask() {
+  local prompt="$1"
+  local var_name="$2"
+  local default_val="${3:-}"
+  local input
+  if [[ -n "$default_val" ]]; then
+    printf "${C_GREEN}%s [%s]: ${C_BLUE}" "$prompt" "$default_val" >&2
+  else
+    printf "${C_GREEN}%s: ${C_BLUE}" "$prompt" >&2
+  fi
+  read -r input
+  printf "${C_RESET}" >&2
+  input="${input:-$default_val}"
+  printf -v "$var_name" '%s' "$input"
+}
+
+# Хелпер для запуска долгих команд со спиннером
+run_with_spinner() {
+  local msg="$1"
+  local log_file="$2"
+  shift 2
+
+  "$@" >"$log_file" 2>&1 &
+  local pid=$!
+  local spin='-\|/'
+  local i=0
+
+  while kill -0 "$pid" 2>/dev/null; do
+    i=$(( (i + 1) % 4 ))
+    printf "\r  ${C_GREEN}%s${C_RESET} ${C_BLUE}[%c]${C_RESET} " "$msg" "${spin:$i:1}"
+    sleep 0.15
+  done
+
+  if wait "$pid"; then
+    printf "\r  ${C_GREEN}%s${C_RESET} ${C_BLUE}[OK]${C_RESET} \n" "$msg"
+  else
+    printf "\r  ${C_RED}%s [ОШИБКА]${C_RESET}\n" "$msg"
+    echo -e "${C_YELLOW}Последние 30 строк лога ($log_file):${C_RESET}"
+    tail -n 30 "$log_file"
+    exit 1
+  fi
+}
+
+echo -e "${C_GREEN}==========================================${C_RESET}"
+echo -e "${C_GREEN}   L2J Mobius Docker Auto-Deploy Script   ${C_RESET}"
+echo -e "${C_GREEN}==========================================${C_RESET}"
 
 # ==============================================================================
 # 0. ПРОВЕРКА И УСТАНОВКА ЗАВИСИМОСТЕЙ
 # ==============================================================================
-echo ">>> Проверка необходимых компонентов..."
+echo -e "${C_GREEN}>>> Проверка необходимых компонентов...${C_RESET}"
 
 check_and_install_apt() {
   local cmd="$1"
   local pkg="${2:-$1}"
   if command -v "$cmd" >/dev/null 2>&1; then
-    echo "  [OK] $cmd установлен"
+    echo -e "  ${C_BLUE}[OK]${C_RESET} $cmd установлен"
   else
-    echo "  [!!] $cmd не найден"
+    echo -e "  ${C_YELLOW}[!!]${C_RESET} $cmd не найден"
     if command -v apt-get >/dev/null 2>&1; then
-      read -rp "       Установить $pkg автоматически (Ubuntu/Debian)? [y/N]: " ANS
+      ask "       Установить $pkg автоматически (Ubuntu/Debian)? [y/N]" ANS "N"
       if [[ "$ANS" =~ ^[Yy]$ ]]; then
         apt-get update -qq && apt-get install -y -qq "$pkg"
-        echo "  [OK] $pkg установлен"
+        echo -e "  ${C_BLUE}[OK]${C_RESET} $pkg установлен"
       else
-        echo "ОШИБКА: Без $cmd продолжение невозможно."
+        echo -e "${C_RED}ОШИБКА: Без $cmd продолжение невозможно.${C_RESET}"
         exit 1
       fi
     else
-      echo "ОШИБКА: Пакетный менеджер apt-get не найден. Установите '$pkg' вручную и запустите скрипт снова."
+      echo -e "${C_RED}ОШИБКА: Пакетный менеджер apt-get не найден. Установите '$pkg' вручную.${C_RESET}"
       exit 1
     fi
   fi
@@ -42,30 +93,23 @@ check_and_install_apt git
 check_and_install_apt unzip
 
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
-  echo "  [OK] docker и docker compose установлены"
+  echo -e "  ${C_BLUE}[OK]${C_RESET} docker и docker compose установлены"
 else
-  echo "  [!!] docker или docker compose не найдены"
-  read -rp "       Установить Docker через официальный скрипт (get.docker.com)? [y/N]: " ANS
+  echo -e "  ${C_YELLOW}[!!]${C_RESET} docker или docker compose не найдены"
+  ask "       Установить Docker через официальный скрипт (get.docker.com)? [y/N]" ANS "N"
   if [[ "$ANS" =~ ^[Yy]$ ]]; then
     curl -fsSL https://get.docker.com | sh
     systemctl enable --now docker
-    echo "  [OK] Docker установлен и запущен"
+    echo -e "  ${C_BLUE}[OK]${C_RESET} Docker установлен и запущен"
   else
-    echo "ОШИБКА: Установите Docker вручную и запустите скрипт снова."
+    echo -e "${C_RED}ОШИБКА: Установите Docker вручную и запустите скрипт снова.${C_RESET}"
     exit 1
   fi
 fi
 
 if ! docker info >/dev/null 2>&1; then
-  echo "ОШИБКА: Демон Docker не запущен или не хватает прав (запустите скрипт через sudo)."
+  echo -e "${C_RED}ОШИБКА: Демон Docker не запущен или не хватает прав (запустите скрипт через sudo).${C_RESET}"
   exit 1
-fi
-
-EXISTING=$(docker ps -a --format '{{.Names}} ({{.Status}})' | grep -iE 'l2|mobius' || true)
-if [[ -n "$EXISTING" ]]; then
-  echo "  [!!] Обнаружены существующие контейнеры L2:"
-  echo "$EXISTING" | sed 's/^/       /'
-  echo "       Для одновременного запуска нескольких серверов используйте привязку к разным IP."
 fi
 echo ""
 
@@ -121,73 +165,100 @@ REPOS_ESSENCE=(
   "L2J_Mobius_Essence_10.1_SamuraiCrow"
 )
 
-echo "Выберите категорию хроник:"
-PS3="Введите номер категории: "
+echo -e "${C_GREEN}Выберите категорию хроник:${C_RESET}"
+PS3=$'\033[1;32mВведите номер категории: \033[94m'
 select CATEGORY in \
   "Main (Ertheia -> SamuraiCrow)" \
   "Legacy (C1 -> HighFive)" \
   "Classic (1.0 -> TalesUntold)" \
   "Essence (DwellingOfSpirits -> SamuraiCrow)"; do
+  printf "${C_RESET}"
   case "$REPLY" in
     1) SELECTED_LIST=("${REPOS_MAIN[@]}"); break ;;
     2) SELECTED_LIST=("${REPOS_LEGACY[@]}"); break ;;
     3) SELECTED_LIST=("${REPOS_CLASSIC[@]}"); break ;;
     4) SELECTED_LIST=("${REPOS_ESSENCE[@]}"); break ;;
-    *) echo "Неверный выбор, введите число от 1 до 4." ;;
+    *) echo -e "${C_RED}Неверный выбор, введите число от 1 до 4.${C_RESET}" ;;
   esac
 done
 
-echo -e "\nВыберите версию сборки:"
-PS3="Введите номер версии: "
+echo -e "\n${C_GREEN}Выберите версию сборки:${C_RESET}"
+PS3=$'\033[1;32mВведите номер версии: \033[94m'
 select REPO_DIR in "${SELECTED_LIST[@]}"; do
+  printf "${C_RESET}"
   if [[ -n "${REPO_DIR:-}" ]]; then
-    echo "Выбрано: $REPO_DIR"
+    echo -e "Выбрано: ${C_BLUE}$REPO_DIR${C_RESET}"
     break
   else
-    echo "Неверный выбор, введите номер из списка."
+    echo -e "${C_RED}Неверный выбор, введите номер из списка.${C_RESET}"
   fi
 done
 echo ""
 
 # ==============================================================================
-# 2. ВВОД ПАРАМЕТРОВ, ВАЛИДАЦИЯ ПУТИ И ПРОВЕРКА ПОРТОВ
+# 2. ВВОД ПАРАМЕТРОВ, ВАЛИДАЦИЯ ПУТИ, СЕТИ И ПОРТОВ
 # ==============================================================================
 while true; do
-  read -rp "Базовый путь на сервере [/mnt/nvme/AppData]: " BASE_PATH
-  BASE_PATH="${BASE_PATH:-/mnt/nvme/AppData}"
+  ask "Базовый путь на сервере" BASE_PATH "/mnt/nvme/AppData"
   BASE_PATH="${BASE_PATH//\\//}"
   BASE_PATH=$(echo "$BASE_PATH" | sed 's|//*|/|g; s|/$||')
 
   if [[ "$BASE_PATH" != /* || "$BASE_PATH" == "/" ]]; then
-    echo "ОШИБКА: Укажите полный путь от корня, начинающийся с '/' (например: /mnt/nvme/AppData)."
+    echo -e "${C_RED}ОШИБКА: Укажите полный путь от корня, начинающийся с '/' (например: /mnt/nvme/AppData).${C_RESET}"
     continue
   fi
 
   if [[ ! -d "$BASE_PATH" ]]; then
-    echo "ВНИМАНИЕ: Папка '$BASE_PATH' не существует."
-    read -rp "Создать её? (убедитесь, что диск примонтирован, иначе создастся на системном) [y/N]: " CREATE_DIR
+    echo -e "${C_YELLOW}ВНИМАНИЕ: Папка '$BASE_PATH' не существует.${C_RESET}"
+    ask "Создать её? (убедитесь, что диск примонтирован, иначе создастся на системном) [y/N]" CREATE_DIR "N"
     [[ "$CREATE_DIR" =~ ^[Yy]$ ]] || continue
     mkdir -p "$BASE_PATH"
   fi
 
   DISK_INFO=$(df -h "$BASE_PATH" | awk 'NR==2 {print "Диск: "$1" | Свободно: "$4" | Точка монтирования: "$6}')
-  echo "  -> $DISK_INFO"
+  echo -e "  -> ${C_BLUE}$DISK_INFO${C_RESET}"
   break
 done
 
-read -rp "Название папки проекта [l2_essence]: " FOLDER_NAME
-FOLDER_NAME="${FOLDER_NAME:-l2_essence}"
+# Проверка конечной папки назначения
+while true; do
+  ask "Название папки проекта" FOLDER_NAME "l2_essence"
+  PROJECT_DIR="${BASE_PATH}/${FOLDER_NAME}"
 
-read -rp "Название Docker-проекта и сети [l2_esse_dock]: " DOCKER_NET
-DOCKER_NET="${DOCKER_NET:-l2_esse_dock}"
+  if [[ -d "$PROJECT_DIR" ]]; then
+    echo -e "${C_YELLOW}ВНИМАНИЕ: Конечная папка '$PROJECT_DIR' уже существует!${C_RESET}"
+    ask "Продолжить установку в неё (существующие файлы могут быть перезаписаны)? [y/N]" USE_EXISTING_DIR "N"
+    [[ "$USE_EXISTING_DIR" =~ ^[Yy]$ ]] && break
+  else
+    echo -e "  -> Будет создана новая папка: ${C_BLUE}$PROJECT_DIR${C_RESET}"
+    break
+  fi
+done
 
-read -rp "Локальный IP сервера [192.168.1.100]: " LOCAL_IP
-LOCAL_IP="${LOCAL_IP:-192.168.1.100}"
+# Проверка наличия Docker-сети / проекта
+while true; do
+  ask "Название Docker-проекта и сети" DOCKER_NET "l2_esse_dock"
 
-read -rp "Внешний IP (Enter = использовать локальный $LOCAL_IP): " EXT_IP
-EXT_IP="${EXT_IP:-$LOCAL_IP}"
+  NET_EXISTS=$(docker network ls --format '{{.Name}}' | grep -qx "$DOCKER_NET" && echo "yes" || echo "no")
+  CONT_EXISTS=$(docker ps -a --format '{{.Names}}' | grep -qE "^${DOCKER_NET}-(db|login|game)$" && echo "yes" || echo "no")
 
-read -rp "Привязать порты строго к IP ${LOCAL_IP}? (Нужно, если будет несколько серверов одновременно) [y/N]: " BIND_TO_IP
+  if [[ "$NET_EXISTS" == "yes" || "$CONT_EXISTS" == "yes" ]]; then
+    echo -e "${C_YELLOW}ВНИМАНИЕ: Docker-сеть или контейнеры с именем '$DOCKER_NET' уже существуют!${C_RESET}"
+    ask "Всё равно использовать это имя (может вызвать конфликт)? [y/N]" USE_EXISTING_NET "N"
+    [[ "$USE_EXISTING_NET" =~ ^[Yy]$ ]] && break
+  else
+    echo -e "  -> Имя сети и проекта свободно: ${C_BLUE}$DOCKER_NET${C_RESET}"
+    break
+  fi
+done
+
+echo -e "\n${C_YELLOW}Подсказка:${C_RESET} Вы можете запустить несколько серверов L2 на одной машине в разных контейнерах,"
+echo -e "           указав для каждого отдельный IP и порты (настройки зафиксируются в docker-compose.yaml)."
+
+ask "Локальный IP сервера" LOCAL_IP "192.168.1.100"
+ask "Внешний IP (Enter = использовать локальный $LOCAL_IP)" EXT_IP "$LOCAL_IP"
+
+ask "Привязать порты строго к IP ${LOCAL_IP}? (Нужно, если будет несколько серверов одновременно) [y/N]" BIND_TO_IP "N"
 if [[ "$BIND_TO_IP" =~ ^[Yy]$ ]]; then
   BIND_PREFIX="${LOCAL_IP}:"
 else
@@ -209,22 +280,21 @@ ask_port() {
   local chosen_port
 
   if is_port_busy "$default_port"; then
-    echo "  [!!] Порт ${name} (${default_port}) уже ЗАНЯТ!" >&2
+    echo -e "  ${C_YELLOW}[!!] Порт ${name} (${default_port}) уже ЗАНЯТ!${C_RESET}" >&2
   else
-    echo "  [OK] Порт ${name} (${default_port}) свободен." >&2
+    echo -e "  ${C_BLUE}[OK]${C_RESET} Порт ${name} (${default_port}) свободен." >&2
   fi
 
   while true; do
-    read -rp "       Оставить ${default_port} (Enter) или ввести другой: " chosen_port
-    chosen_port="${chosen_port:-$default_port}"
+    ask "       Оставить ${default_port} (Enter) или ввести другой" chosen_port "$default_port"
 
     if ! [[ "$chosen_port" =~ ^[0-9]+$ ]] || (( chosen_port < 1 || chosen_port > 65535 )); then
-      echo "       ОШИБКА: Порт должен быть числом от 1 до 65535." >&2
+      echo -e "       ${C_RED}ОШИБКА: Порт должен быть числом от 1 до 65535.${C_RESET}" >&2
       continue
     fi
 
     if is_port_busy "$chosen_port"; then
-      read -rp "       Порт ${chosen_port} занят. Всё равно использовать? [y/N]: " FORCE_PORT
+      ask "       Порт ${chosen_port} занят. Всё равно использовать? [y/N]" FORCE_PORT "N"
       [[ "$FORCE_PORT" =~ ^[Yy]$ ]] && { echo "$chosen_port"; return; }
     else
       echo "$chosen_port"
@@ -237,7 +307,6 @@ echo ""
 LOGIN_PORT=$(ask_port "LoginServer" "2106")
 GAME_PORT=$(ask_port "GameServer" "7777")
 
-PROJECT_DIR="${BASE_PATH}/${FOLDER_NAME}"
 SOURCE_DIR="${PROJECT_DIR}/source"
 BUILD_DIR="${PROJECT_DIR}/build"
 SERVER_DIR="${PROJECT_DIR}/server"
@@ -247,7 +316,7 @@ mkdir -p "$SOURCE_DIR" "$BUILD_DIR" "$SERVER_DIR"
 # ==============================================================================
 # 3. СКАЧИВАНИЕ ИСХОДНИКОВ
 # ==============================================================================
-echo -e "\n>>> [1/6] Скачивание $REPO_DIR из GitLab..."
+echo -e "\n${C_GREEN}>>> [1/6] Скачивание $REPO_DIR из GitLab...${C_RESET}"
 cd "$SOURCE_DIR"
 if [[ ! -d ".git" ]]; then
   git clone --depth 1 --filter=blob:none --sparse "$GIT_URL" .
@@ -255,29 +324,31 @@ fi
 git sparse-checkout set "$REPO_DIR"
 
 # ==============================================================================
-# 4. КОМПИЛЯЦИЯ В КОНТЕЙНЕРЕ
+# 4. КОМПИЛЯЦИЯ В КОНТЕЙНЕРЕ (СО СПИННЕРОМ)
 # ==============================================================================
-echo -e "\n>>> [2/6] Компиляция через Ant в контейнере ($JAVA_IMAGE)..."
-docker run --rm \
-  -v "${SOURCE_DIR}/${REPO_DIR}:/workspace" \
-  -v "${BUILD_DIR}:/build" \
-  -w /workspace \
-  "$JAVA_IMAGE" \
-  sh -c "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ant >/dev/null && ant -f build.xml"
+echo -e "\n${C_GREEN}>>> [2/6] Компиляция через Ant в контейнере ($JAVA_IMAGE)...${C_RESET}"
+run_with_spinner "Установка Ant, компиляция и сборка архива (обычно 30-60 сек)..." "/tmp/l2_build_${DOCKER_NET}.log" \
+  docker run --rm \
+    -v "${SOURCE_DIR}/${REPO_DIR}:/workspace" \
+    -v "${BUILD_DIR}:/build" \
+    -w /workspace \
+    "$JAVA_IMAGE" \
+    sh -c "DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ant && ant -f build.xml"
 
 # ==============================================================================
-# 5. РАСПАКОВКА АРХИВА В ПАПКУ SERVER
+# 5. РАСПАКОВКА АРХИВА В ПАПКУ SERVER (СО СПИННЕРОМ)
 # ==============================================================================
-echo -e "\n>>> [3/6] Распаковка собранного сервера в $SERVER_DIR..."
+echo -e "\n${C_GREEN}>>> [3/6] Распаковка собранного сервера в $SERVER_DIR...${C_RESET}"
 ZIP_FILE=$(find "$BUILD_DIR" "${SOURCE_DIR}/${REPO_DIR}" -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
 
 if [[ -z "$ZIP_FILE" ]]; then
-  echo "ОШИБКА: ZIP-архив после компиляции не найден!"
+  echo -e "${C_RED}ОШИБКА: ZIP-архив после компиляции не найден!${C_RESET}"
   exit 1
 fi
 
-echo "Найден архив: $ZIP_FILE"
-unzip -qo "$ZIP_FILE" -d "$SERVER_DIR"
+echo -e "Найден архив: ${C_BLUE}$ZIP_FILE${C_RESET}"
+run_with_spinner "Распаковка архива..." "/tmp/l2_unzip_${DOCKER_NET}.log" \
+  unzip -qo "$ZIP_FILE" -d "$SERVER_DIR"
 
 if [[ ! -d "${SERVER_DIR}/game" && -d "${SERVER_DIR}/build/game" ]]; then
   mv "${SERVER_DIR}/build/"* "$SERVER_DIR/"
@@ -287,7 +358,7 @@ fi
 # ==============================================================================
 # 6. НАСТРОЙКА КОНФИГОВ (INI + ipconfig.xml)
 # ==============================================================================
-echo -e "\n>>> [4/6] Настройка конфигов..."
+echo -e "\n${C_GREEN}>>> [4/6] Настройка конфигов...${C_RESET}"
 
 find_cfg() {
   find "$1" -maxdepth 1 -iname "$2" | head -n 1
@@ -336,7 +407,7 @@ EOF
 # ==============================================================================
 # 7. ГЕНЕРАЦИЯ DOCKER-COMPOSE.YAML
 # ==============================================================================
-echo -e "\n>>> [5/6] Создание docker-compose.yaml..."
+echo -e "\n${C_GREEN}>>> [5/6] Создание docker-compose.yaml...${C_RESET}"
 
 cat > "${PROJECT_DIR}/docker-compose.yaml" <<EOF
 name: ${DOCKER_NET}
@@ -409,54 +480,54 @@ EOF
 # ==============================================================================
 # 8. ЗАПУСК БД, ОЖИДАНИЕ, ИМПОРТ SQL И ЗАПУСК СЕРВЕРА
 # ==============================================================================
-echo -e "\n>>> [6/6] Запуск MariaDB и импорт таблиц..."
+echo -e "\n${C_GREEN}>>> [6/6] Запуск MariaDB и импорт таблиц...${C_RESET}"
 cd "$PROJECT_DIR"
 docker compose up -d l2-db
 
-echo -n "Ожидание готовности MariaDB"
+printf "${C_GREEN}Ожидание готовности MariaDB${C_RESET}"
 until docker compose exec -T l2-db mariadb -h 127.0.0.1 -u root -p"${DB_PASS}" -e "USE ${DB_NAME}; SELECT 1;" >/dev/null 2>&1; do
-  echo -n "."
+  printf "${C_BLUE}.${C_RESET}"
   sleep 2
 done
-echo " Готово!"
+echo -e " ${C_BLUE}Готово!${C_RESET}"
 
 TABLE_COUNT=$(docker compose exec -T l2-db mariadb -h 127.0.0.1 -u root -p"${DB_PASS}" -Nse "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='${DB_NAME}';" | tr -d '[:space:]')
 if [[ "${TABLE_COUNT:-0}" -eq 0 ]]; then
-  echo "Импорт SQL-файлов (login и game)..."
-  docker compose exec -T l2-db sh -c "
-    for f in /sql/sql/login/*.sql /sql/sql/game/*.sql; do
-      [ -e \"\$f\" ] || continue
-      mariadb -h 127.0.0.1 -u root -p${DB_PASS} ${DB_NAME} < \"\$f\"
-    done
-  "
+  run_with_spinner "Импорт SQL-файлов (login и game)..." "/tmp/l2_sql_${DOCKER_NET}.log" \
+    docker compose exec -T l2-db sh -c "
+      for f in /sql/sql/login/*.sql /sql/sql/game/*.sql; do
+        [ -e \"\$f\" ] || continue
+        mariadb -h 127.0.0.1 -u root -p${DB_PASS} ${DB_NAME} < \"\$f\"
+      done
+    "
 else
-  echo "База уже содержит таблицы ($TABLE_COUNT шт.), импорт SQL пропущен."
+  echo -e "База уже содержит таблицы (${C_BLUE}$TABLE_COUNT шт.${C_RESET}), импорт SQL пропущен."
 fi
 
-echo "Запуск LoginServer и GameServer..."
+echo -e "${C_GREEN}Запуск LoginServer и GameServer...${C_RESET}"
 docker compose up -d l2-login l2-game
 
 # ==============================================================================
 # 9. ОЧИСТКА ВРЕМЕННЫХ ПАПОК
 # ==============================================================================
 echo ""
-read -rp "Удалить папку build ($BUILD_DIR)? [y/N]: " DEL_BUILD
+ask "Удалить папку build ($BUILD_DIR)? [y/N]" DEL_BUILD "N"
 if [[ "$DEL_BUILD" =~ ^[Yy]$ ]]; then
   rm -rf "$BUILD_DIR"
-  echo "Папка build удалена."
+  echo -e "  ${C_BLUE}[OK]${C_RESET} Папка build удалена."
 fi
 
-read -rp "Удалить папку source ($SOURCE_DIR)? [y/N]: " DEL_SOURCE
+ask "Удалить папку source ($SOURCE_DIR)? [y/N]" DEL_SOURCE "N"
 if [[ "$DEL_SOURCE" =~ ^[Yy]$ ]]; then
   rm -rf "$SOURCE_DIR"
-  echo "Папка source удалена."
+  echo -e "  ${C_BLUE}[OK]${C_RESET} Папка source удалена."
 fi
 
-echo -e "\n=========================================="
-echo "Готово! Сервер развернут в: $PROJECT_DIR"
-echo "Порты: Login=${BIND_PREFIX}${LOGIN_PORT} | Game=${BIND_PREFIX}${GAME_PORT}"
-echo "Логи можно смотреть командами:"
-echo "  cd $PROJECT_DIR"
-echo "  docker compose logs -f l2-login"
-echo "  docker compose logs -f l2-game"
-echo "=========================================="
+echo -e "\n${C_GREEN}==========================================${C_RESET}"
+echo -e "Готово! Сервер развернут в: ${C_BLUE}$PROJECT_DIR${C_RESET}"
+echo -e "Порты: ${C_BLUE}Login=${BIND_PREFIX}${LOGIN_PORT} | Game=${BIND_PREFIX}${GAME_PORT}${C_RESET}"
+echo -e "Логи можно смотреть командами:"
+echo -e "  ${C_BLUE}cd $PROJECT_DIR${C_RESET}"
+echo -e "  ${C_BLUE}docker compose logs -f l2-login${C_RESET}"
+echo -e "  ${C_BLUE}docker compose logs -f l2-game${C_RESET}"
+echo -e "${C_GREEN}==========================================${C_RESET}"
